@@ -1,0 +1,12 @@
+drmSetMaster: Permission denied (continuing)
+drm_intel_bo_flink 0 failed: Permission denied
+cannot initialize DRM backend /dev/dri/card1: Permission denied
+Xmicro server did not become ready on :99
+drmSetMaster: Permission denied (continuing)
+drm_intel_bo_flink 0 failed: Permission denied
+cannot initialize DRM backend /dev/dri/card1: Permission denied
+Xmicro server did not become ready on :99
+drmSetMaster: Permission denied (continuing)
+drm_intel_bo_flink 0 failed: Permission denied
+cannot initialize DRM backend /dev/dri/card1: Permission denied
+Xmicro server did not become ready on :99

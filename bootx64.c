@@ -44,7 +44,6 @@ typedef EFI_STATUS (EFIAPI *EFI_ALLOCATE_POOL)(UINTN PoolType, UINTN Size, void 
 typedef EFI_STATUS (EFIAPI *EFI_FREE_POOL)(void *Buffer);
 typedef EFI_STATUS (EFIAPI *EFI_HANDLE_PROTOCOL)(EFI_HANDLE Handle, EFI_GUID *Protocol, void **Interface);
 typedef EFI_STATUS (EFIAPI *EFI_EXIT_BOOT_SERVICES)(EFI_HANDLE ImageHandle, UINTN MapKey);
-typedef EFI_STATUS (EFIAPI *EFI_LOCATE_PROTOCOL)(EFI_GUID *Protocol, void *Registration, void **Interface);
 
 typedef struct {
     EFI_TABLE_HEADER Hdr;
@@ -61,11 +60,6 @@ typedef struct {
     void *RegisterProtocolNotify; void *LocateHandle; void *LocateDevicePath; void *InstallConfigurationTable;
     void *ImageLoad; void *ImageStart; void *Exit; void *UnloadImage;
     EFI_EXIT_BOOT_SERVICES ExitBootServices;
-    void *GetNextMonotonicCount; void *Stall; void *SetWatchdogTimer;
-    void *ConnectController; void *DisconnectController; void *OpenProtocol;
-    void *CloseProtocol; void *OpenProtocolInformation; void *ProtocolsPerHandle;
-    void *LocateHandleBuffer;
-    EFI_LOCATE_PROTOCOL LocateProtocol;
 } EFI_BOOT_SERVICES;
 
 typedef struct {
@@ -114,13 +108,6 @@ typedef struct {
 
 static EFI_GUID gEfiLoadedImageProtocolGuid = {0x5B1B31A1,0x9562,0x11d2,{0x8E,0x3F,0x00,0xA0,0xC9,0x69,0x72,0x3B}};
 static EFI_GUID gEfiSimpleFileSystemProtocolGuid = {0x964e5b22,0x6459,0x11d2,{0x8e,0x39,0x0,0xa0,0xc9,0x69,0x72,0x3b}};
-static EFI_GUID gEfiGraphicsOutputProtocolGuid = {0x9042a9de,0x23dc,0x4a38,{0x96,0xfb,0x7a,0xde,0xd0,0x80,0x51,0x6a}};
-
-typedef struct { UINT32 Version, HorizontalResolution, VerticalResolution, PixelFormat;
-                 UINT32 PixelInformation[4], PixelsPerScanLine; } EFI_GOP_MODE_INFO;
-typedef struct { UINT32 MaxMode, Mode; EFI_GOP_MODE_INFO *Info; UINTN SizeOfInfo;
-                 EFI_PHYSICAL_ADDRESS FrameBufferBase; UINTN FrameBufferSize; } EFI_GOP_MODE;
-typedef struct { void *QueryMode; void *SetMode; void *Blt; EFI_GOP_MODE *Mode; } EFI_GRAPHICS_OUTPUT_PROTOCOL;
 
 static EFI_SYSTEM_TABLE *ST;
 static EFI_HANDLE ImageHandle;
@@ -134,9 +121,6 @@ typedef struct { char name[32]; UINT64 addr; UINT64 size; } boot_module_t;
 typedef struct {
     UINT32 magic; UINT32 version;
     UINT64 fb_addr; UINT32 fb_width, fb_height, fb_pitch; UINT32 fb_bpp;
-    UINT32 fb_format; UINT32 fb_reserved;
-    UINT64 fb_size;
-    UINT32 fb_masks[4];
     UINT64 mmap_addr; UINT64 mmap_size; UINT64 mmap_desc_size; UINT32 mmap_desc_ver;
     UINT32 module_count; UINT64 modules_addr;
     UINT64 acpi_rsdp; UINT64 kernel_base; UINT64 kernel_size;
@@ -162,6 +146,7 @@ static EFI_STATUS fs_open_root(void **root){
 static EFI_STATUS file_read(EFI_FILE_PROTOCOL *root, CHAR16 *path, void **out_buf, UINT64 *out_size){
     EFI_FILE_PROTOCOL *f = NULL;
     EFI_STATUS st;
+    UINTN bs = sizeof(EFI_FILE_PROTOCOL*);
     /* open */
     st = root->Open(root, (void**)&f, path, 0x0000000000000001ULL, 0);
     if(EFI_ERROR(st)) return st;
@@ -233,6 +218,7 @@ static void halt_loop(void){ for(;;) __asm__ volatile("hlt"); }
 
 EFIAPI EFI_STATUS efi_main(EFI_HANDLE handle, EFI_SYSTEM_TABLE *system_table){
     ST = system_table; ImageHandle = handle;
+    __asm__ volatile("outb %0, %1" :: "a"((unsigned char)'B'), "Nd"((unsigned short)0x3f8));
     print_ascii("xmicro nanokernel bootloader starting\n");
     EFI_FILE_PROTOCOL *root = NULL;
     EFI_STATUS st = fs_open_root((void**)&root);
@@ -246,33 +232,7 @@ EFIAPI EFI_STATUS efi_main(EFI_HANDLE handle, EFI_SYSTEM_TABLE *system_table){
     st = ST->BootServices->AllocatePool(2, sizeof(boot_info_t), (void**)&bi);
     if(EFI_ERROR(st)){ print_ascii("bootinfo alloc fail\n"); halt_loop(); }
     for(UINTN i=0;i<sizeof(boot_info_t);i++) ((UINT8*)bi)[i]=0;
-    bi->magic = BOOT_MAGIC; bi->version = 3;
-
-    /* Capture the active UEFI GOP mode; do not change the firmware mode. */
-    EFI_GRAPHICS_OUTPUT_PROTOCOL *gop = NULL;
-    if(ST->BootServices->LocateProtocol &&
-       !EFI_ERROR(ST->BootServices->LocateProtocol(&gEfiGraphicsOutputProtocolGuid, NULL, (void**)&gop)) &&
-       gop && gop->Mode && gop->Mode->Info && gop->Mode->FrameBufferBase &&
-       gop->Mode->Info->HorizontalResolution && gop->Mode->Info->VerticalResolution &&
-       gop->Mode->Info->PixelsPerScanLine >= gop->Mode->Info->HorizontalResolution &&
-       gop->Mode->Info->PixelsPerScanLine <= 0x3fffffffU &&
-       gop->Mode->Info->PixelFormat <= 2) {
-        EFI_GOP_MODE_INFO *gi = gop->Mode->Info;
-        UINT64 need = (UINT64)gi->PixelsPerScanLine * (UINT64)gi->VerticalResolution * 4ULL;
-        if(need && need <= gop->Mode->FrameBufferSize &&
-           gop->Mode->FrameBufferBase && !(gop->Mode->FrameBufferBase & 0xFFFULL)) {
-            bi->fb_addr = gop->Mode->FrameBufferBase;
-            bi->fb_width = gi->HorizontalResolution;
-            bi->fb_height = gi->VerticalResolution;
-            bi->fb_pitch = gi->PixelsPerScanLine * 4U;
-            bi->fb_bpp = 32;
-            bi->fb_format = gi->PixelFormat;
-            bi->fb_size = gop->Mode->FrameBufferSize;
-            for(int m=0;m<4;m++) bi->fb_masks[m] = gi->PixelInformation[m];
-            print_ascii("GOP framebuffer captured\n");
-        }
-    }
-    if(!bi->fb_addr) print_ascii("GOP unavailable/unsupported; serial console only\n");
+    bi->magic = BOOT_MAGIC; bi->version = 1;
 
     if(EFI_ERROR(load_kernel(root, kpath1, bi))){
         if(EFI_ERROR(load_kernel(root, kpath2, bi))){ print_ascii("kernel not found\n"); halt_loop(); }

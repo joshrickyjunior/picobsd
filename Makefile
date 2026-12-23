@@ -4,7 +4,7 @@ DRM_CFLAGS := $(shell pkg-config --cflags libdrm libdrm_intel 2>/dev/null || ech
 LDLIBS  = -lm -ldrm -ldrm_intel
 
 KERNEL_CFLAGS = -ffreestanding -fno-stack-protector -fno-stack-check -mno-red-zone \
-                -mno-sse -mno-sse2 -mno-mmx -fno-pic -fno-pie -O1 -Wall -Wextra -std=c11 \
+                -mno-sse -mno-sse2 -mno-mmx -mno-80387 -fno-pic -fno-pie -O1 -Wall -Wextra -std=c11 \
                 -I/usr/include/libdrm
 BOOT_CFLAGS   = $(KERNEL_CFLAGS) -fshort-wchar -fno-ident -O2 -mcmodel=large
 LD_KERNEL     = ld -Ttext=0x2000000 -e _start
@@ -24,16 +24,10 @@ BOOX64     = boox64.efi
 RAMDISK    = ramdisk.tar
 CDROM      = cdrom.iso
 REFIND     = refind-entry
-STAGES     = ramdisk-staging cdrom-staging
+PICOBSD    = picobsd.tar.gz
+STAGES     = ramdisk-staging cdrom-staging picobsd-staging
 
-all: $(TARGET) $(FB_DEMO) $(NANOKERNEL) $(BOOTLOADER) $(BOOX64) $(RAMDISK) $(CDROM) $(REFIND)
-
-# Build the boot/kernel path without requiring host libdrm development headers.
-kernel-only: $(NANOKERNEL) $(BOOTLOADER)
-
-# Compile/link checks for the two freestanding components.
-check-kernel: kernel-only
-	file $(NANOKERNEL) $(BOOTLOADER)
+all: $(TARGET) $(FB_DEMO) $(NANOKERNEL) $(BOOTLOADER) $(BOOX64) $(RAMDISK) $(CDROM) $(REFIND) $(PICOBSD)
 
 $(TARGET): xmicro.c
 	$(CC) $(CFLAGS) $(DRM_CFLAGS) -static -no-pie -Wl,-Ttext-segment=0x40000000 -o $@ $< $(LDLIBS) -lpciaccess -lz
@@ -72,14 +66,27 @@ $(CDROM): cdrom-staging
 	rm -rf $<
 
 run-iso: $(CDROM)
-	timeout $(RUN_TIMEOUT) $(QEMU) -bios $(OVMF) -m 512M -cdrom $< -boot d \
+	timeout $(RUN_TIMEOUT) $(QEMU) -machine q35 -bios $(OVMF) -m 1024M -cdrom $< -boot d \
 		-display none -serial stdio -monitor none -no-reboot
+
+picobsd-staging: $(NANOKERNEL) $(BOOTLOADER) $(BOOX64) $(TARGET)
+	rm -rf $@
+	mkdir -p $@/EFI/BOOT
+	cp $(NANOKERNEL) $@/
+	cp $(BOOTLOADER) $(BOOX64) $@/EFI/BOOT/
+	cp $(TARGET) $@/EFI/BOOT/
+	printf 'FS0:\\\\EFI\\\\BOOT\\\\BOOTX64.EFI\n' > $@/startup.nsh
+	find $@ -exec touch -h -d @0 {} +
+
+$(PICOBSD): picobsd-staging
+	tar --sort=name --mtime=@0 --owner=0 --group=0 --numeric-owner --mode=go+u,go-w --format=gnu -czf $@ -C $< .
+	rm -rf $<
 
 $(REFIND): $(BOOX64)
 	printf 'menuentry "Xmicro Nanokernel" {\n  icon /EFI/refind/icons/os_linux.png\n  volume "Xmicro"\n  loader /EFI/BOOT/%s\n  submenuentry "Boot nanokernel" {\n    loader /EFI/BOOT/%s\n  }\n}\n' "$(BOOX64)" "$(BOOX64)" > $@
 
 clean:
-	rm -f $(TARGET) $(FB_DEMO) $(NANOKERNEL) $(BOOTLOADER) $(BOOX64) $(RAMDISK) $(CDROM) $(REFIND) $(BUILD)/nanokernel.o $(BUILD)/bootx64.o
+	rm -f $(TARGET) $(FB_DEMO) $(NANOKERNEL) $(BOOTLOADER) $(BOOX64) $(RAMDISK) $(CDROM) $(REFIND) $(PICOBSD) $(BUILD)/nanokernel.o $(BUILD)/bootx64.o
 	rm -rf $(STAGES)
 
-.PHONY: all clean run-iso kernel-only check-kernel
+.PHONY: all clean run-iso
