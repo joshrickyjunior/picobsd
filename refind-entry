@@ -1,0 +1,8 @@
+menuentry "Xmicro Nanokernel" {
+  icon /EFI/refind/icons/os_linux.png
+  volume "Xmicro"
+  loader /EFI/BOOT/boox64.efi
+  submenuentry "Boot nanokernel" {
+    loader /EFI/BOOT/boox64.efi
+  }
+}
